@@ -21,15 +21,6 @@ jobs:
         working-directory: hus
         run: |
           pip install -r requirements.txt -q
-      - name: mesa check
-        run: |
-          ldconfig -p | grep -iE "libEGL|libGLES|libGL\.|libgbm" | head -10
-          ls /usr/lib/x86_64-linux-gnu/dri 2>/dev/null | head -10
-          if [ ! -e /usr/lib/x86_64-linux-gnu/dri/swrast_dri.so ]; then
-            sudo apt-get update -qq >/dev/null 2>&1 || true
-            sudo apt-get install -y -qq libgl1-mesa-dri libegl1 libgles2 libgl1 >/dev/null 2>&1 || true
-          fi
-          ls /usr/lib/x86_64-linux-gnu/dri 2>/dev/null | head -10
       - name: turnstile variants
         working-directory: hus
         run: |
@@ -72,7 +63,7 @@ jobs:
               if preload:
                   hus._install_anti_adblock_preload(page)
                   hus.block_ad_domains(page)
-              return hus.DBrowser(page)
+              return hus.DPBrowser(page)
 
           BASE = ['--no-sandbox','--disable-dev-shm-usage','--window-size=1920,1080',
                   '--disable-blink-features=AutomationControlled',
