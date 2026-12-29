@@ -1,0 +1,113 @@
+name: zz-ts-debug
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  dbg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: checkout private test repo
+        uses: actions/checkout@v4
+        with:
+          repository: doraemon6789/auto_hus_private_test
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: hus
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: deps
+        working-directory: hus
+        run: |
+          pip install -r requirements.txt -q
+      - name: mesa check
+        run: |
+          ldconfig -p | grep -iE "libEGL|libGLES|libGL\.|libgbm" | head -10
+          ls /usr/lib/x86_64-linux-gnu/dri 2>/dev/null | head -10
+          if [ ! -e /usr/lib/x86_64-linux-gnu/dri/swrast_dri.so ]; then
+            sudo apt-get update -qq >/dev/null 2>&1 || true
+            sudo apt-get install -y -qq libgl1-mesa-dri libegl1 libgles2 libgl1 >/dev/null 2>&1 || true
+          fi
+          ls /usr/lib/x86_64-linux-gnu/dri 2>/dev/null | head -10
+      - name: turnstile variants
+        working-directory: hus
+        run: |
+          Xvfb :99 -screen 0 1920x1080x24 >/dev/null 2>&1 &
+          export DISPLAY=:99
+          python3 - <<'PY'
+          import os, sys, time, json, importlib.util
+          sys.path.insert(0, ".")
+          spec = importlib.util.spec_from_file_location("hus", "hus-renew.py")
+          hus = importlib.util.module_from_spec(spec); spec.loader.exec_module(hus)
+          from DrissionPage import ChromiumOptions, ChromiumPage
+
+          def webgl_info(b):
+              try:
+                  return b.execute_script("""
+                    return (function(){
+                      try {
+                        var c=document.createElement('canvas'); var g=c.getContext('webgl')||c.getContext('experimental-webgl');
+                        if(!g) return {webgl:false};
+                        var e=g.getExtension('WEBGL_debug_renderer_info');
+                        return {webgl:true, vendor: e?g.getParameter(e.UNMASKED_VENDOR_WEBGL):'', renderer: e?g.getParameter(e.UNMASKED_RENDERER_WEBGL):''};
+                      } catch(e){ return {err:String(e)}; }
+                    })()
+                  """)
+              except Exception as e:
+                  return {"err": str(e)}
+
+          def make(extra_args, env=None, preload=True):
+              if env:
+                  os.environ.update(env)
+              path = hus.find_browser_path()
+              co = ChromiumOptions().auto_port()
+              for a in extra_args:
+                  co.set_argument(a)
+              try: co.remove_argument('--enable-automation')
+              except Exception: pass
+              if path: co.set_browser_path(path)
+              page = ChromiumPage(co)
+              page.set.timeouts(page_load=30, script=30)
+              if preload:
+                  hus._install_anti_adblock_preload(page)
+                  hus.block_ad_domains(page)
+              return hus.DBrowser(page)
+
+          BASE = ['--no-sandbox','--disable-dev-shm-usage','--window-size=1920,1080',
+                  '--disable-blink-features=AutomationControlled',
+                  '--disable-features=Translate,IsolateOrigins,site-per-process',
+                  '--lang=en-US,en;q=0.9','--disable-infobars']
+          MESA = ['--ignore-gpu-blocklist','--use-gl=angle','--use-angle=gl','--disable-gpu-compositing']
+
+          variants = [
+            ("baseline", BASE + ['--disable-gpu'], None, True),
+            ("mesa", BASE + MESA, {"LIBGL_ALWAYS_SOFTWARE":"1"}, True),
+            ("baseline_nopreload", BASE + ['--disable-gpu'], None, False),
+            ("mesa_nopreload", BASE + MESA, {"LIBGL_ALWAYS_SOFTWARE":"1"}, False),
+          ]
+
+          print("browser_path:", hus.find_browser_path(), flush=True)
+          for name, args, env, preload in variants:
+              b = None
+              try:
+                  b = make(args, env, preload)
+                  b.open(hus.HUS_VPS_RENEW_URL); time.sleep(4)
+                  wg = webgl_info(b)
+                  ok = False
+                  for i in range(18):
+                      if hus.check_turnstile_done(b): ok = True; break
+                      time.sleep(2)
+                  diag = None
+                  if not ok:
+                      try:
+                          d = hus._turnstile_diag(b)
+                          diag = d.get("state")
+                      except Exception as e:
+                          diag = {"err": str(e)[:100]}
+                  print("VARIANT", name, "turnstile_ok=", ok, "webgl=", json.dumps(wg), "diag=", json.dumps(diag), flush=True)
+              except Exception as e:
+                  print("VARIANT", name, "EXC", type(e).__name__, str(e)[:200], flush=True)
+              finally:
+                  if b: b.quit()
+          PY
